@@ -483,6 +483,23 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE ai_token_usage ADD COLUMN cached_input_tokens INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    version: 18,
+    name: '可导入的教材课标目录',
+    up: `
+      CREATE TABLE curriculum_standards (
+        id          TEXT PRIMARY KEY,
+        name        TEXT NOT NULL,
+        subject     TEXT NOT NULL DEFAULT 'math',
+        edition     TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        data_json   TEXT NOT NULL,
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+      );
+      CREATE INDEX curriculum_standards_subject ON curriculum_standards(subject);
+    `,
+  },
 ];
 
 /** 题目内容指纹（去空白/全角标点与题号前缀后取 SHA-256 前 32 位），用于批量导入去重。 */

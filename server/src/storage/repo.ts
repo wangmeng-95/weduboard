@@ -7,6 +7,7 @@
 // - 浏览器数据导入：整批在一个事务里合并（同 id 取 updatedAt 较新的一方），同一 importId 重放不重复计入。
 import { inferBoardSubject, subjectOf } from '../shared/subjects.js';
 import { cleanKnowledgePoint, normalizeKnowledgePoints } from '../shared/knowledge.js';
+import { normalizeCurriculumDraft, type CurriculumStandard } from '../shared/curriculum.js';
 import {
   KG_RELATIONS,
   KG_RELATION_META,
@@ -2459,9 +2460,61 @@ export class Repo {
     });
   }
 
+  // ---------------- 教材课标目录（可导入的版本化目录） ----------------
+  private rowToCurriculum(r: Record<string, unknown>): CurriculumStandard {
+    let books: CurriculumStandard['books'] = [];
+    try {
+      const parsed = JSON.parse(String(r.data_json ?? '{}')) as { books?: unknown };
+      if (Array.isArray(parsed.books)) books = parsed.books as CurriculumStandard['books'];
+    } catch {
+      /* 损坏的目录数据按空目录返回，不影响其他课标 */
+    }
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      subject: subjectOf(r.subject),
+      edition: String(r.edition ?? ''),
+      description: String(r.description ?? ''),
+      books,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  /** 全部已导入的课标版本（新的在前）。体量很小，前端一次取回即可按学科/年级过滤。 */
+  listCurricula(): CurriculumStandard[] {
+    const rows = this.db.prepare('SELECT * FROM curriculum_standards ORDER BY updated_at DESC, id DESC').all() as Record<string, unknown>[];
+    return rows.map((r) => this.rowToCurriculum(r));
+  }
+
+  getCurriculum(id: string): CurriculumStandard | null {
+    const r = this.db.prepare('SELECT * FROM curriculum_standards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return r ? this.rowToCurriculum(r) : null;
+  }
+
+  /** 校验并新增一份课标版本（同一名称可导入多份，互不覆盖，便于对照不同教材版本）。 */
+  createCurriculum(raw: unknown): CurriculumStandard {
+    const normalized = normalizeCurriculumDraft(raw);
+    if (!normalized.ok) throw new RepoError('INVALID', normalized.error);
+    const id = `cur_${randomBytes(6).toString('hex')}`;
+    const now = this.now();
+    this.db
+      .prepare(
+        'INSERT INTO curriculum_standards (id, name, subject, edition, description, data_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(id, normalized.draft.name, normalized.draft.subject, normalized.draft.edition, normalized.draft.description, JSON.stringify({ books: normalized.draft.books }), now, now);
+    return { id, ...normalized.draft, createdAt: now, updatedAt: now };
+  }
+
+  deleteCurriculum(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM curriculum_standards WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
   clearAll() {
     this.tx(() => {
       for (const t of [
+        'curriculum_standards',
         'bank_import_items',
         'bank_import_jobs',
         'harness_runs',

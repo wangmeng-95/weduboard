@@ -7,6 +7,7 @@ const tables = [
   'assets', 'snapshots', 'boards', 'board_history', 'knowledge_points', 'board_knowledge_library',
   'papers', 'bank_questions', 'bank_question_kps', 'bank_question_tags',
   'knowledge_library', 'knowledge_graph_nodes', 'knowledge_graph_edges', 'teaching_contexts', 'custom_skills',
+  'curriculum_standards',
 ] as const;
 type Table = typeof tables[number];
 type Row = Record<string, string | number | null>;
@@ -52,6 +53,11 @@ function validateJson(table: Table, row: Row) {
       if (doc.id !== (row.board_id ?? row.id)) invalid();
     }
     if (table === 'bank_questions' && !ID_RE.test(String(row.id))) invalid();
+    if (table === 'curriculum_standards') {
+      const data = JSON.parse(String(row.data_json)) as { books?: unknown };
+      if (!data || !Array.isArray(data.books)) invalid();
+      if (typeof row.id !== 'string' || !ID_RE.test(row.id) || typeof row.name !== 'string' || !row.name.trim()) invalid();
+    }
   } catch { invalid(); }
 }
 
@@ -68,7 +74,8 @@ export function importData(repo: Repo, input: unknown) {
     const byName = repo.db.prepare('SELECT id, subject FROM knowledge_library WHERE subject=? AND norm_key=?');
     const latest = new Map<string, Row>();
     for (const table of tables) {
-      const rows = payload.tables[table];
+      // curriculum_standards 是 v18 新增的表：更早导出的备份没有它，按空表处理以保持向后兼容。
+      const rows = payload.tables[table] ?? (table === 'curriculum_standards' ? [] : undefined);
       if (!Array.isArray(rows)) invalid();
       added[table] = 0;
       // 表名、列名都来自本机。历史记录自增编号由目标库重新分配。
@@ -120,6 +127,6 @@ export function importData(repo: Repo, input: unknown) {
       }
     }
     for (const [key, row] of latest) repo.setMeta(key, row.id);
-    return { added, skipped: tables.reduce((sum, table) => sum + payload.tables[table].length - added[table], 0) };
+    return { added, skipped: tables.reduce((sum, table) => sum + (payload.tables[table]?.length ?? 0) - added[table], 0) };
   });
 }

@@ -3,7 +3,7 @@
 // - 来源题（可选）：白板上的题卡或原题；有来源题或勾选「综合题」→ 融合成综合题，生成的题挂在来源题下（多条入线）；
 // - 参数与板书出题一致：题型多选、难度、数量、学段、学科、教学目标、额外要求。
 import { SubjectField } from '../subjects/SubjectField';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ui, type ComposeOpen } from '../ui/uiStore';
 import { Icon } from '../ui/icons';
 import { MathText } from '../ui/MathText';
@@ -14,7 +14,7 @@ import { TypePicker } from './TypePicker';
 import { ExtraField } from './ParamsStep';
 import { DIFFICULTIES, type GenParams } from './types';
 import { prefs, sessionBusy } from './genSession';
-import { catalogFor, cleanKnowledgePoint, normalizeKnowledgePoints } from './knowledge';
+import { cleanKnowledgePoint, normalizeKnowledgePoints } from './knowledge';
 import { useKnowledgeSuggest } from './useKnowledgeSuggest';
 import { buildCompose, MAX_POINTS, MAX_SOURCES } from './compose';
 import { gatherSources, runCompose, sourceChoices } from './composeOps';
@@ -22,8 +22,34 @@ import { useStore } from '../board/useStore';
 import { SegGroup } from '../ui/Segmented';
 import { matchBank } from '../bank/api';
 import type { BankQuestion } from '../bank/types';
+import { paramsForSubject, subjectFromText, type SubjectId } from '../subjects/subjects';
+import { CurriculumBrowser } from './CurriculumBrowser';
+import { CurriculumManager } from './CurriculumManager';
+import { curriculumErrorMessage, listCurricula } from './curriculumApi';
+import type { CurriculumStandard } from '../knowledge/curriculum';
 
 type Notify = (m: string, k?: 'info' | 'error') => void;
+
+const CURRICULUM_SOURCE_KEY = 'wb.compose.curriculumSource.v1';
+
+function readCurriculumSources(): Record<string, string> {
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(CURRICULUM_SOURCE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter(([, v]) => typeof v === 'string')) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function saveCurriculumSources(map: Record<string, string>) {
+  try {
+    localStorage.setItem(CURRICULUM_SOURCE_KEY, JSON.stringify(map));
+  } catch {
+    /* 本地存储不可用时只影响下次是否记住选择，不影响本次出题 */
+  }
+}
 
 export function ComposeDialog({ req, aiReady, notify }: { req: ComposeOpen; aiReady: { ok: boolean; reason?: string }; notify: Notify }) {
   useStore((s) => s.board.cards); // 来源题列表随白板更新
@@ -40,15 +66,38 @@ export function ComposeDialog({ req, aiReady, notify }: { req: ComposeOpen; aiRe
   const [browse, setBrowse] = useState(() => (req.points?.length ?? 0) === 0);
   const [matchedBank, setMatchedBank] = useState<BankQuestion[]>([]);
   const [useBankRef, setUseBankRef] = useState(true);
+  const [standards, setStandards] = useState<CurriculumStandard[]>([]);
+  const [curriculaLoading, setCurriculaLoading] = useState(true);
+  const [curriculaError, setCurriculaError] = useState('');
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [sourceBySubject, setSourceBySubject] = useState<Record<string, string>>(readCurriculumSources);
   const sugg = useKnowledgeSuggest(input, points, { subject: params.subject, grade: params.grade, limit: 10 });
-  const catalog = useMemo(() => catalogFor(params.subject, params.grade), [params.subject, params.grade]);
   const choices = sourceChoices();
   const nSources = cardIds.length + sourceKeys.length;
   const close = () => ui.closeCompose();
+  const subjectId: SubjectId = subjectFromText(params.subject) ?? 'math';
+  const storedSource = sourceBySubject[subjectId] ?? '';
+  const activeSourceId = standards.some((s) => s.id === storedSource && s.subject === subjectId) ? storedSource : '';
+
+  const reloadCurricula = useCallback(async () => {
+    setCurriculaLoading(true);
+    setCurriculaError('');
+    try {
+      setStandards(await listCurricula());
+    } catch (e) {
+      setCurriculaError(`读取课标库失败：${curriculumErrorMessage(e)}`);
+    } finally {
+      setCurriculaLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadCurricula();
+  }, [reloadCurricula]);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('.ui-menu')) {
+      if (e.key === 'Escape' && !document.querySelector('.ui-menu, .curriculum-manager')) {
         e.stopImmediatePropagation();
         close();
       }
@@ -107,6 +156,28 @@ export function ComposeDialog({ req, aiReady, notify }: { req: ComposeOpen; aiRe
 
   const addable = choices.filter((c) => (c.kind === 'card' ? !cardIds.includes(c.id) : !sourceKeys.includes(c.id)));
   const set = (patch: Partial<GenParams>) => setParams((p) => ({ ...p, ...patch }));
+  const selectSourceFor = (id: string, forSubject: SubjectId = subjectId) => {
+    setSourceBySubject((prev) => {
+      const next = { ...prev };
+      if (id) next[forSubject] = id;
+      else delete next[forSubject];
+      saveCurriculumSources(next);
+      return next;
+    });
+  };
+  // 在课标库里点「选用」：其他学科的版本会顺手切换学科，再把目录展开给老师看。
+  const useCurriculum = (id: string, known?: CurriculumStandard) => {
+    if (!id) {
+      selectSourceFor('');
+      return;
+    }
+    // 刚导入的版本还没进入本回合闭包里的 standards，所以允许直接把刚创建的对象传进来。
+    const std = known ?? standards.find((s) => s.id === id);
+    if (!std) return;
+    if (std.subject !== subjectId) setParams((p) => paramsForSubject(p, std.subject));
+    selectSourceFor(std.id, std.subject);
+    setBrowse(true);
+  };
 
   return (
     <div className="choice-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
@@ -155,19 +226,25 @@ export function ComposeDialog({ req, aiReady, notify }: { req: ComposeOpen; aiRe
                 className={`btn-plain btn-sm ${browse ? 'is-on' : ''}`}
                 aria-expanded={browse}
                 onClick={() => setBrowse((v) => !v)}
-                disabled={!catalog.length}
               >
                 {browse ? '收起目录' : '展开目录'}
               </button>
             </div>
-            {browse && catalog.length > 0 && (
-              <div className="kp-catalog" role="group" aria-label={`${params.subject}知识点目录`}>
-                {catalog.map((c) => (
-                  <button key={c} type="button" className={`kp-chip ${points.includes(c) ? 'is-active' : ''}`} aria-pressed={points.includes(c)} onClick={() => togglePoint(c)}>
-                    {c}
-                  </button>
-                ))}
-              </div>
+            {browse && (
+              <CurriculumBrowser
+                subjectId={subjectId}
+                grade={params.grade}
+                standards={standards}
+                selectedId={activeSourceId}
+                loading={curriculaLoading}
+                loadError={curriculaError}
+                points={points}
+                onSelectSource={(id) => selectSourceFor(id)}
+                onSelectGrade={(grade) => set({ grade })}
+                onToggle={togglePoint}
+                onOpenManager={() => setManagerOpen(true)}
+                onReload={() => void reloadCurricula()}
+              />
             )}
 
             <div className="compose-section-card">
@@ -290,6 +367,16 @@ export function ComposeDialog({ req, aiReady, notify }: { req: ComposeOpen; aiRe
           </div>
         </div>
       </div>
+      {managerOpen && (
+        <CurriculumManager
+          subjectId={subjectId}
+          standards={standards}
+          selectedId={activeSourceId}
+          onChanged={reloadCurricula}
+          onUse={useCurriculum}
+          onClose={() => setManagerOpen(false)}
+        />
+      )}
     </div>
   );
 }

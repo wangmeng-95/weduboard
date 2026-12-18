@@ -73,6 +73,28 @@ const BoardKpPatchBody = z.object({
   grade: z.string().max(20).optional(),
 });
 const BoardKpDelBody = z.object({ points: z.array(z.string().min(1).max(30)).min(1).max(200) });
+const CurriculumBody = z.object({
+  name: z.string().trim().min(1).max(80),
+  subject: z.string().max(20),
+  edition: z.string().max(40).optional().default(''),
+  description: z.string().max(400).optional().default(''),
+  books: z
+    .array(
+      z.object({
+        grade: z.string().max(30),
+        volume: z.string().max(24).optional().default(''),
+        units: z
+          .array(
+            z.object({
+              title: z.string().max(80).optional().default('未分章'),
+              points: z.array(z.string().max(100)).max(300),
+            }),
+          )
+          .max(200),
+      }),
+    )
+    .max(60),
+});
 const KgRelationEnum = z.enum(KG_RELATIONS);
 const KgNodePatchBody = z.object({
   cluster: z.string().max(24).optional(),
@@ -161,6 +183,18 @@ export function registerData(app: FastifyInstance, repo: Repo) {
       f.get('/boards/full', async () => ({ boards: repo.allBoards() }));
       // 跨板书的知识点（建议、组卷筛选用）
       f.get('/knowledge', async () => ({ points: repo.listKnowledge() }));
+      // ---- 教材课标目录（可导入多个教材版本，按学科/年级读取） ----
+      f.get('/curricula', async () => ({ standards: repo.listCurricula() }));
+      f.post('/curricula', async (req) => {
+        const body = parseBody(CurriculumBody, req.body);
+        return { standard: wrap(() => repo.createCurriculum(body)) };
+      });
+      f.delete('/curricula/:id', async (req) => {
+        const id = idParam((req.params as { id: string }).id);
+        const deleted = wrap(() => repo.deleteCurriculum(id));
+        if (!deleted) throw new ApiError('NOT_FOUND', '找不到该课标版本。', 404);
+        return { ok: true };
+      });
       f.get('/boards/:id', async (req) => {
         const r = repo.getBoard(idParam((req.params as { id: string }).id));
         if (!r) throw new ApiError('NOT_FOUND', '找不到该板书。', 404);

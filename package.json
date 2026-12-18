@@ -33,7 +33,8 @@
     "check:llm": "tsx scripts/check-llm.mts",
     "check:tabs": "tsx scripts/check-tabs.mts",
     "check:harness": "tsx scripts/check-harness.mts",
-    "check:kg": "tsx scripts/check-knowledge-graph.mts"
+    "check:kg": "tsx scripts/check-knowledge-graph.mts",
+    "check:curriculum": "tsx scripts/check-curriculum.mts"
   },
   "engines": {
     "node": ">=22.13"
